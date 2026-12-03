@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>产品线测试需求台</title>
+  <style>
+    :root {
+      --bg: #141414;
+      --surface: #1f1f1f;
+      --border: #333;
+      --text: #ebebeb;
+      --muted: #9a9a9a;
+      --accent: #3b82f6;
+      --accent-dim: rgba(59, 130, 246, 0.15);
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    header h1 { font-size: 1rem; margin: 0; font-weight: 600; }
+    header .tag { color: var(--muted); font-size: 0.8rem; }
+    .layout { display: flex; flex: 1; min-height: 0; }
+    aside {
+      width: 280px;
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      flex-shrink: 0;
+    }
+    .filters {
+      padding: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+    .filters label { font-size: 0.75rem; color: var(--muted); display: block; margin-bottom: 6px; }
+    .pills { display: flex; flex-wrap: wrap; gap: 6px; }
+    .pill {
+      border: 1px solid var(--border);
+      background: transparent;
+      color: var(--text);
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.75rem;
+      cursor: pointer;
+    }
+    .pill.active { border-color: var(--accent); background: var(--accent-dim); }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>产品线测试需求台</h1>
+    <span class="tag">Agent SDK · 左侧历史 · 右侧对话</span>
+    <button type="button" class="pill" id="btn-new" style="margin-left:auto">+ 新会话</button>
+  </header>
+  <div class="layout">
+    <aside>
+      <div class="filters">
+        <label>产品线</label>
+        <div class="pills" id="product-filters"></div>
+      </div>
+      <div id="session-list" style="flex:1;overflow:auto;padding:8px"></div>
+    </aside>
+    <main style="flex:1;display:flex;flex-direction:column;min-width:0">
+      <div id="messages" style="flex:1;overflow:auto;padding:16px;display:flex;flex-direction:column;gap:12px"></div>
+      <form id="composer" style="border-top:1px solid var(--border);padding:12px 16px;display:flex;flex-direction:column;gap:8px">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <select id="product-line" style="max-width:140px">
+            <option value="NUCC">NUCC</option>
+            <option value="prod">prod</option>
+            <option value="SFC">SFC</option>
+            <option value="other">other</option>
+          </select>
+          <input type="file" id="file-input" multiple accept=".md,.txt,.csv,.json,.xlsx,.xls,.doc,.docx,.pdf" />
+          <span id="file-hint" style="font-size:0.75rem;color:var(--muted)">文本类文件将随消息发送（大图/密文勿传）</span>
+        </div>
+        <textarea id="input" rows="3" placeholder="描述需求，或粘贴 PRD 片段…" style="width:100%;resize:vertical;min-height:72px;background:var(--surface);border:1px solid var(--border);border-radius:8px;color:var(--text);padding:10px;font:inherit"></textarea>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button type="submit" id="send" style="background:var(--accent);color:#fff;border:none;padding:8px 16px;border-radius:8px;cursor:pointer">发送</button>
+          <span id="status" style="font-size:0.8rem;color:var(--muted)"></span>
+          <a id="playground-link" href="#" target="_blank" rel="noopener" style="margin-left:auto;font-size:0.8rem;color:var(--accent)">在 Playground 打开</a>
+        </div>
+      </form>
+    </main>
+  </div>
+  <style>
+    .session-item {
+      display: block;
+      width: 100%;
+      text-align: left;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      padding: 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      font-size: 0.85rem;
+    }
+    .session-item:hover { background: var(--surface); }
+    .session-item.active { background: var(--accent-dim); }
+    .session-item .meta { color: var(--muted); font-size: 0.72rem; margin-top: 4px; }
+    .msg { max-width: 900px; padding: 10px 14px; border-radius: 10px; font-size: 0.9rem; white-space: pre-wrap; line-height: 1.5; }
+    .msg.user { align-self: flex-end; background: var(--accent-dim); border: 1px solid var(--border); }
+    .msg.agent { align-self: flex-start; background: var(--surface); border: 1px solid var(--border); }
+  </style>
+  <script>
+    const PRODUCTS = ["all", "NUCC", "prod", "SFC", "other"];
+    let filterProduct = "all";
+    let currentSession = null;
+    let continuationToken = null;
+    let streaming = false;
+
+    const apiBase = (() => {
+      const m = location.pathname.match(/^(.*\/v1\/channels\/hub)/);
+      if (m) return location.origin + m[1].replace(/\/v1\/channels\/hub$/, "");
+      return location.origin;
+    })();
+
+    function channelUrl(path) {
+      return `${apiBase}/v1/channels/hub${path}`;
+    }
+
+    function v1(path) {
+      return `${apiBase}/v1${path}`;
+    }
+
+    function el(id) { return document.getElementById(id); }
+
+    function setStatus(text) { el("status").textContent = text || ""; }
+
+    function renderFilters() {
+      const box = el("product-filters");
+      box.innerHTML = "";
+      for (const p of PRODUCTS) {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "pill" + (p === filterProduct ? " active" : "");
+        b.textContent = p === "all" ? "全部" : p;
+        b.onclick = () => { filterProduct = p; renderFilters(); loadSessions(); };
+        box.appendChild(b);
+      }
+    }
+
+    async function loadSessions() {
+      const list = el("session-list");
+      list.innerHTML = "<p style='color:var(--muted);font-size:0.8rem;padding:8px'>加载中…</p>";
+      try {
+        const q = filterProduct === "all" ? "" : `?productLine=${encodeURIComponent(filterProduct)}`;
+        const res = await fetch(channelUrl("/session-index" + q), { credentials: "include" });
+        const data = await res.json();
+        const sessions = data.sessions || [];
+        list.innerHTML = "";
+        if (!sessions.length) {
+          list.innerHTML = "<p style='color:var(--muted);font-size:0.8rem;padding:8px'>暂无会话。发送一条消息开始。</p>";
+          return;
+        }
+        for (const s of sessions) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "session-item" + (currentSession === s.sessionId ? " active" : "");
+          btn.innerHTML = `<div>${escapeHtml(s.title)}</div><div class="meta">${escapeHtml(s.productLine)} · ${formatTime(s.updatedAt)}</div>`;
+          btn.onclick = () => openSession(s.sessionId);
+          list.appendChild(btn);
+        }
+      } catch (e) {
+        list.innerHTML = `<p style='color:#f87171;font-size:0.8rem;padding:8px'>无法加载历史：${escapeHtml(String(e))}</p>`;
+      }
+    }
+
+    function escapeHtml(s) {
+      return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+    }
+
+    function formatTime(iso) {
+      try { return new Date(iso).toLocaleString("zh-CN", { hour12: false }); } catch { return iso; }
+    }
+
+    function appendMessage(role, text) {
+      const box = el("messages");
+      const d = document.createElement("div");
+      d.className = "msg " + role;
+      d.textContent = text;
+      box.appendChild(d);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function clearMessages() {
+      el("messages").innerHTML = "";
+    }
+
+    async function readFiles(fileList) {
+      const out = [];
+      for (const f of fileList) {
+        if (f.size > 400000) continue;
+        const isText = /\.(md|txt|csv|json)$/i.test(f.name) || f.type.startsWith("text/");
+        if (!isText && f.type !== "application/json") {
+          out.push({ name: f.name, content: `[二进制附件 ${f.name}，${f.size} bytes — 请改用文本或 Playground 上传]` });
+          continue;
+        }
+        const content = await f.text();
+        out.push({ name: f.name, content });
+      }
+      return out;
+    }
+
+    async function streamSession(sessionId, startIndex) {
+      const res = await fetch(v1(`/session/${sessionId}/stream?startIndex=${startIndex || 0}`), {
+        credentials: "include",
+        headers: { accept: "application/x-ndjson" },
+      });
+      if (!res.ok) throw new Error("stream " + res.status);
+      const reader = res.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      let assistant = "";
+      let liveEl = null;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop() || "";
+        for (const line of lines) {
+          if (!line.trim()) continue;
+          let ev;
+          try { ev = JSON.parse(line); } catch { continue; }
+          if (ev.type === "assistant_text.delta" || ev.type === "assistant.text.delta") {
+            const chunk = ev.data?.text ?? ev.data?.delta ?? "";
+            assistant += chunk;
+            if (!liveEl) {
+              liveEl = document.createElement("div");
+              liveEl.className = "msg agent";
+              el("messages").appendChild(liveEl);
+            }
+            liveEl.textContent = assistant;
+            el("messages").scrollTop = el("messages").scrollHeight;
+          }
+          if (ev.type === "turn.completed") {
+            if (assistant && liveEl) liveEl.textContent = assistant;
+            else if (ev.data?.result?.text) appendMessage("agent", ev.data.result.text);
+            streaming = false;
+            setStatus("");
+            await loadSessions();
+            return;
+          }
+          if (ev.type === "turn.failed") {
+            streaming = false;
+            setStatus("失败: " + (ev.data?.message || "unknown"));
+            return;
+          }
+        }
+      }
+    }
+
+    async function openSession(sessionId) {
+      currentSession = sessionId;
+      continuationToken = null;
+      clearMessages();
+      setStatus("加载会话事件…");
+      el("playground-link").href = `${apiBase}/playground?sessionId=${encodeURIComponent(sessionId)}`;
+      await loadSessions();
+      try {
+        const res = await fetch(v1(`/session/${sessionId}/events?format=json`), { credentials: "include" });
+        const data = await res.json();
+        const events = data.events || [];
+        for (const ev of events) {
+          if (ev.type === "message.received") appendMessage("user", ev.data?.text || "");
+          if (ev.type === "turn.completed" && ev.data?.result?.text) appendMessage("agent", ev.data.result.text);
+        }
+        setStatus("");
+      } catch (e) {
+        setStatus(String(e));
+      }
+    }
+
+    async function sendMessage(text, files) {
+      if (streaming) return;
+      streaming = true;
+      setStatus("发送中…");
+      appendMessage("user", text);
+      const productLine = el("product-line").value;
+      const title = `${productLine} 用例 · ${text.slice(0, 24)}`;
+      let body = text;
+      if (files?.length) {
+        for (const f of files) body += `\n\n--- 附件: ${f.name} ---\n${f.content}`;
+      }
+      const payload = {
+        message: `[产品线: ${productLine}] ${body}`,
+        title,
+      };
+      let res;
+      if (currentSession && continuationToken) {
+        res = await fetch(v1(`/session/${currentSession}`), {
+          method: "POST",
+          credentials: "include",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ message: payload.message, continuationToken }),
+        });
+      } else {
+        res = await fetch(v1("/session"), {
+          method: "POST",
+          credentials: "include",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ message: payload.message, title }),
+        });
+      }
+      const data = await res.json();
+      if (!data.ok) {
+        streaming = false;
+        setStatus(data.message || data.error || "发送失败");
+        return;
+      }
+      currentSession = data.sessionId;
+      continuationToken = data.continuationToken;
+      el("playground-link").href = data.playgroundUrl || `${apiBase}/playground?sessionId=${encodeURIComponent(currentSession)}`;
+      setStatus("生成中…");
+      await loadSessions();
+      await streamSession(currentSession, 0);
+    }
+
+    el("composer").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const text = el("input").value.trim();
+      if (!text) return;
+      const files = await readFiles(el("file-input").files);
+      el("input").value = "";
+      el("file-input").value = "";
+      try {
+        await sendMessage(text, files);
+      } catch (err) {
+        streaming = false;
+        setStatus(String(err));
+      }
+    });
+
+    el("btn-new").onclick = () => {
+      currentSession = null;
+      continuationToken = null;
+      clearMessages();
+      setStatus("");
+      loadSessions();
+    };
+
+    renderFilters();
+    loadSessions();
+  </script>
+</body>
+</html>
